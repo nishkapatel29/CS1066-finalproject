@@ -1,224 +1,171 @@
-import datetime as dt
-import pandas as pd
-import streamlit as st
+"""Daytrip Planner: Flask server. Run with `python app.py`, open http://localhost:5000."""
+from __future__ import annotations
+
+import os
+
+from flask import Flask, jsonify, request
+
+import planner
+import travel
+
+app = Flask(__name__, static_folder="static", static_url_path="/static")
 
 
-st.set_page_config(
-    page_title="Daytrip Planner",
-    page_icon="🗺️",
-    layout="wide",
-)
+@app.get("/")
+def index():
+    return app.send_static_file("index.html")
 
-st.title("Daytrip Planner")
-st.caption("Add destinations, set your daily schedule, and choose how long to spend at each stop.")
 
-with st.sidebar:
-    st.header("Trip setup")
-    number_of_days = st.number_input(
-        "Number of days",
-        min_value=1,
-        max_value=7,
-        value=2,
-        step=1,
-        key="number_of_days",
-    )
-    st.info("Set a start and end time and location for each day.")
+def _minutes(value, label, errors, required=True):
+    """'HH:MM' -> minutes since midnight."""
+    if value in (None, ""):
+        if required:
+            errors.append(f"{label}: time is missing.")
+        return None
+    try:
+        h, m = str(value).split(":")
+        h, m = int(h), int(m)
+        if not (0 <= h < 24 and 0 <= m < 60):
+            raise ValueError
+        return h * 60 + m
+    except ValueError:
+        errors.append(f"{label}: “{value}” isn't a valid time.")
+        return None
 
-if "destinations" not in st.session_state:
-    st.session_state.destinations = pd.DataFrame(
-        [
-            {
-                "Destination": "Boston Common",
-                "Address / area": "139 Tremont St",
-                "Opens": dt.time(6, 0),
-                "Closes": dt.time(23, 30),
-                "Visit (min)": 60,
-                "Day": 1,
-                "Fixed reservation": False,
-                "Reservation time": None,
-            },
-            {
-                "Destination": "Museum of Fine Arts",
-                "Address / area": "465 Huntington Ave",
-                "Opens": dt.time(10, 0),
-                "Closes": dt.time(17, 0),
-                "Visit (min)": 120,
-                "Day": 1,
-                "Fixed reservation": True,
-                "Reservation time": dt.time(11, 0),
-            },
-            {
-                "Destination": "Isabella Stewart Gardner Museum",
-                "Address / area": "25 Evans Way",
-                "Opens": dt.time(11, 0),
-                "Closes": dt.time(17, 0),
-                "Visit (min)": 90,
-                "Day": 2,
-                "Fixed reservation": False,
-                "Reservation time": None,
-            },
-        ]
-    )
 
-destinations = st.session_state.destinations.copy()
-destinations["Day"] = (
-    pd.to_numeric(destinations["Day"], errors="coerce")
-    .fillna(1)
-    .clip(1, number_of_days)
-    .astype(int)
-)
-st.session_state.destinations = destinations
+def _int(value, label, errors, lo=0, hi=1440):
+    try:
+        v = int(value)
+        if not lo <= v <= hi:
+            raise ValueError
+        return v
+    except (TypeError, ValueError):
+        errors.append(f"{label}: enter a whole number between {lo} and {hi}.")
+        return None
 
-st.header("Daily schedule")
-day_tabs = st.tabs([f"Day {day}" for day in range(1, number_of_days + 1)])
-day_settings = []
 
-for day_number, tab in enumerate(day_tabs, start=1):
-    with tab:
-        start_col, end_col = st.columns(2)
-        with start_col:
-            start_location = st.text_input(
-                "Starting location",
-                value="Hotel or starting address" if day_number == 1 else "",
-                key=f"day_{day_number}_start_location",
-                placeholder="Enter an address or place",
-            )
-            start_time = st.time_input(
-                "Day starts",
-                value=dt.time(9, 0),
-                key=f"day_{day_number}_start_time",
-            )
-        with end_col:
-            end_location = st.text_input(
-                "Ending location",
-                value="Hotel or ending address" if day_number == 1 else "",
-                key=f"day_{day_number}_end_location",
-                placeholder="Enter an address or place",
-            )
-            end_time = st.time_input(
-                "Day ends",
-                value=dt.time(18, 0),
-                key=f"day_{day_number}_end_time",
-            )
-        day_settings.append(
-            {
-                "start_location": start_location,
-                "start_time": start_time,
-                "end_location": end_location,
-                "end_time": end_time,
-            }
+def _locate(label, candidates, errors, places):
+    """Geocode the first candidate query that resolves."""
+    last = None
+    for q in candidates:
+        try:
+            lat, lon, shown = travel.geocode(q)
+            places.append({"label": label, "lat": lat, "lon": lon, "found_as": shown})
+            return (lat, lon)
+        except travel.GeocodeError as exc:
+            last = exc
+    errors.append(f"{label}: {last}")
+    return None
+
+
+@app.post("/api/plan")
+def plan_trip():
+    body = request.get_json(silent=True) or {}
+    errors: list[str] = []
+    city = (body.get("city") or "").strip()
+    mode = body.get("mode", "car")
+    if mode not in travel.OSRM_BASE:
+        errors.append("Choose driving, biking, or walking.")
+
+    day = body.get("day") or {}
+    day_start = _minutes(day.get("start_time"), "Day start", errors)
+    day_end = _minutes(day.get("end_time"), "Day end", errors)
+    start_loc = (day.get("start_location") or "").strip()
+    end_loc = (day.get("end_location") or "").strip() or start_loc
+    if not start_loc:
+        errors.append("Enter a starting location.")
+
+    stops = []
+    stop_queries = []
+    for i, s in enumerate(body.get("stops") or [], start=1):
+        name = (s.get("name") or "").strip()
+        label = name or f"Destination {i}"
+        if not name:
+            errors.append(f"Destination {i}: add a name.")
+            continue
+        opens = _minutes(s.get("opens"), f"{label} opening time", errors)
+        closes = _minutes(s.get("closes"), f"{label} closing time", errors)
+        visit = _int(s.get("visit"), f"{label} visit length (min)", errors, 5, 720)
+        res = None
+        if s.get("reservation"):
+            res = _minutes(s.get("reservation"), f"{label} reservation", errors)
+        if None in (opens, closes, visit):
+            continue
+        stops.append(planner.Stop(name, opens, closes, visit, res))
+        addr = (s.get("address") or "").strip()
+        stop_queries.append(
+            [f"{addr}, {city}".strip(", ")] * bool(addr) + [f"{name}, {city}".strip(", "), name]
         )
 
-st.header("Destinations")
-st.caption(
-    "Add or edit stops below. Each destination can be assigned to a day; "
-    "a fixed reservation is associated with that day."
-)
+    breaks = []
+    for i, b in enumerate(body.get("breaks") or [], start=1):
+        name = (b.get("name") or "").strip() or f"Break {i}"
+        earliest = _minutes(b.get("earliest"), f"{name} earliest start", errors)
+        latest = _minutes(b.get("latest_end"), f"{name} latest end", errors)
+        dur = _int(b.get("duration"), f"{name} length (min)", errors, 5, 240)
+        if None in (earliest, latest, dur):
+            continue
+        breaks.append(planner.Break(name, earliest, latest, dur))
 
-edited_destinations = st.data_editor(
-    st.session_state.destinations,
-    key="destination_editor",
-    num_rows="dynamic",
-    hide_index=True,
-    width="stretch",
-    column_config={
-        "Destination": st.column_config.TextColumn(
-            "Destination", required=True, help="Name of the place to visit."
-        ),
-        "Address / area": st.column_config.TextColumn("Address / area"),
-        "Opens": st.column_config.TimeColumn("Opens", format="HH:mm"),
-        "Closes": st.column_config.TimeColumn("Closes", format="HH:mm"),
-        "Visit (min)": st.column_config.NumberColumn(
-            "Visit (min)", min_value=0, max_value=1440, step=15, format="%d"
-        ),
-        "Day": st.column_config.NumberColumn(
-            "Day", min_value=1, max_value=number_of_days, step=1, format="%d"
-        ),
-        "Fixed reservation": st.column_config.CheckboxColumn(
-            "Fixed reservation"
-        ),
-        "Reservation time": st.column_config.TimeColumn(
-            "Reservation time", format="HH:mm"
-        ),
-    },
-)
-st.session_state.destinations = edited_destinations
+    if len(stops) > planner.MAX_STOPS:
+        errors.append(f"Too many destinations: the limit is {planner.MAX_STOPS} per day.")
+    if not stops and not errors:
+        errors.append("Add at least one destination.")
+    if len(breaks) > planner.MAX_BREAKS:
+        errors.append(f"Too many breaks: the limit is {planner.MAX_BREAKS}.")
+    if errors:
+        return jsonify(ok=False, errors=errors), 400
 
-if "trip_generated" not in st.session_state:
-    st.session_state.trip_generated = False
+    # Cheap feasibility checks before spending time on network calls.
+    pre = planner._validate(stops, breaks, [[0] * (len(stops) + 2)] * (len(stops) + 2), day_start, day_end)
+    if pre:
+        return jsonify(ok=False, errors=pre), 400
 
-if st.button("Generate trip", type="primary"):
-    st.session_state.trip_generated = True
-
-if not st.session_state.trip_generated:
-    st.info("When your trip details are ready, select **Generate trip** to preview them.")
-else:
-    st.header("Trip preview")
-    st.caption(
-        "This preview uses the assigned days and the order destinations were entered. "
-        "It does not calculate travel times, check feasibility, or optimize the route."
+    places: list[dict] = []
+    start_pt = _locate("Starting location", [f"{start_loc}, {city}".strip(", "), start_loc], errors, places)
+    end_pt = start_pt if end_loc == start_loc else _locate(
+        "Ending location", [f"{end_loc}, {city}".strip(", "), end_loc], errors, places
     )
+    if end_loc == start_loc and start_pt:
+        places.append({**places[0], "label": "Ending location"})
+    stop_pts = [_locate(s.name, q, errors, places) for s, q in zip(stops, stop_queries)]
+    if errors:
+        return jsonify(ok=False, errors=errors), 400
 
-    if edited_destinations.empty:
-        st.info("Add destinations above, then select **Generate trip**.")
-    else:
-        for day_number, settings in enumerate(day_settings, start=1):
-            day_destinations = edited_destinations[
-                pd.to_numeric(edited_destinations["Day"], errors="coerce")
-                .fillna(0)
-                .astype(int)
-                == day_number
-            ]
+    coords = [start_pt, *stop_pts, end_pt]
+    matrix, source, warning = travel.travel_matrix(coords, mode)
+    result = planner.solve(stops, breaks, matrix, day_start, day_end)
 
-            with st.container(border=True):
-                st.subheader(f"Day {day_number}")
-                start_text = settings["start_time"].strftime("%I:%M %p")
-                end_text = settings["end_time"].strftime("%I:%M %p")
-                st.write(
-                    f"**{start_text}** — Start: "
-                    f"{settings['start_location'] or 'Not set'}"
-                )
+    payload = {
+        "ok": True,
+        "feasible": result.feasible,
+        "problems": result.problems,
+        "suggestions": result.suggestions,
+        "warning": warning,
+        "travel_source": source,
+        "places": places,
+    }
+    if result.feasible:
+        payload.update(
+            events=[e.__dict__ for e in result.events],
+            order=result.order,
+            finish=result.finish,
+            total_travel=result.total_travel,
+            total_wait=result.total_wait,
+            day_start=day_start,
+            day_end=day_end,
+            route=[
+                {"name": "Start", "lat": start_pt[0], "lon": start_pt[1]},
+                *[
+                    {"name": stops[e.stop_index].name, "lat": stop_pts[e.stop_index][0],
+                     "lon": stop_pts[e.stop_index][1]}
+                    for e in result.events if e.kind == "visit"
+                ],
+                {"name": "End", "lat": end_pt[0], "lon": end_pt[1]},
+            ],
+        )
+    return jsonify(payload)
 
-                if day_destinations.empty:
-                    st.caption("No destinations assigned to this day yet.")
-                else:
-                    for _, destination in day_destinations.iterrows():
-                        name = str(destination["Destination"]).strip()
-                        if not name:
-                            name = "Unnamed destination"
-                        address = str(destination["Address / area"]).strip()
-                        visit_minutes = destination["Visit (min)"]
-                        visit_text = (
-                            f"{int(visit_minutes)} min"
-                            if pd.notna(visit_minutes)
-                            else "Visit duration not set"
-                        )
-                        opening = destination["Opens"]
-                        closing = destination["Closes"]
-                        hours_text = (
-                            f"{opening.strftime('%I:%M %p')}–"
-                            f"{closing.strftime('%I:%M %p')}"
-                            if isinstance(opening, dt.time)
-                            and isinstance(closing, dt.time)
-                            else "Opening hours not set"
-                        )
-                        reservation = ""
-                        if destination["Fixed reservation"]:
-                            reservation_time = destination["Reservation time"]
-                            reservation = (
-                                f" · Reservation: {reservation_time.strftime('%I:%M %p')}"
-                                if isinstance(reservation_time, dt.time)
-                                else " · Reservation time not set"
-                            )
 
-                        st.markdown(
-                            f"- **{name}** — {visit_text} · "
-                            f"Open {hours_text}{reservation}"
-                        )
-                        if address:
-                            st.caption(address)
-
-                st.write(
-                    f"**{end_text}** — End: "
-                    f"{settings['end_location'] or 'Not set'}"
-                )
+if __name__ == "__main__":
+    app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 5000)), debug=bool(os.environ.get("DEBUG")))

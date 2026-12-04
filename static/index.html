@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Daytrip Planner</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <header class="top">
+    <div class="wrap top-inner">
+      <div class="brand"><span class="logo" aria-hidden="true"></span>Daytrip Planner</div>
+      <div class="seg" role="group" aria-label="Time format">
+        <button type="button" data-clock="12" class="on">12-hour</button>
+        <button type="button" data-clock="24">24-hour</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <section class="hero">
+      <h1>Fit more into your day.</h1>
+      <p>List the places you want to visit in one day, with their opening hours, how long you'll stay and any reservations.
+         We'll find the order that gets you back earliest, using real travel times between stops.</p>
+    </section>
+
+    <div id="form"></div>
+
+    <div class="actions">
+      <button id="plan" class="btn primary big" type="button">Plan my day</button>
+      <button id="example" class="btn ghost" type="button">Load example</button>
+      <button id="clear" class="btn ghost" type="button">Clear all</button>
+    </div>
+
+    <div id="errors" class="notice error" hidden></div>
+    <section id="results" hidden></section>
+
+    <footer class="foot">
+      Routes and travel times from OpenStreetMap data. One day, one time zone, up to 12 stops.
+    </footer>
+  </main>
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script src="/static/app.js"></script>
+</body>
+</html>
