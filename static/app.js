@@ -275,10 +275,23 @@ function drawMap(route) {
   const box = $("#map");
   if (!window.L) { box.append(el("p", { class: "map-note", style: "padding:16px" }, "Map unavailable (couldn't load the map library).")); return; }
   map = L.map("map", { scrollWheelZoom: false });
-  L.tileLayer("https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png", {
-    subdomains: "abcd", maxZoom: 19,
-    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors &copy; <a href="https://carto.com/attributions">CARTO</a>',
-  }).addTo(map);
+  // Key-free basemaps, tried in order; if tiles keep failing we move to the next provider.
+  const providers = [
+    { url: "https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}",
+      opts: { maxZoom: 19, attribution: "Tiles &copy; Esri" } },
+    { url: "https://{s}.tile.openstreetmap.fr/hot/{z}/{x}/{y}.png",
+      opts: { maxZoom: 19, subdomains: "abc", attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors' } },
+  ];
+  let which = 0, failures = 0, layer = null;
+  const useProvider = (i) => {
+    if (layer) map.removeLayer(layer);
+    layer = L.tileLayer(providers[i].url, providers[i].opts).addTo(map);
+    failures = 0;
+    layer.on("tileerror", () => {
+      if (++failures >= 4 && which < providers.length - 1) useProvider(++which);
+    });
+  };
+  useProvider(0);
   const pts = route.map((p) => [p.lat, p.lon]);
   L.polyline(pts, { color: "#2457d6", weight: 3, opacity: 0.7, dashArray: "6 6" }).addTo(map);
   route.forEach((p, i) => {
