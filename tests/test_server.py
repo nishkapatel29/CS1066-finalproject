@@ -90,3 +90,20 @@ def test_routing_failure_falls_back_to_estimate(monkeypatch):
 def test_haversine_sanity():
     # Boston -> NYC is about 306 km
     assert 300 < travel.haversine_km((42.3601, -71.0589), (40.7128, -74.0060)) < 312
+
+
+def test_routing_response_parsing(monkeypatch):
+    class R:
+        def raise_for_status(self): pass
+        def json(self): return {"code": "Ok", "durations": [[0, 125.0], [610.0, 0]]}
+    monkeypatch.setattr(travel.requests, "get", lambda *a, **k: R())
+    assert travel.routed_matrix([(42.0, -71.0), (42.1, -71.1)], "car") == [[0, 3], [11, 0]]
+
+
+def test_routing_no_route_falls_back(monkeypatch):
+    class R:
+        def raise_for_status(self): pass
+        def json(self): return {"code": "Ok", "durations": [[0, None], [None, 0]]}
+    monkeypatch.setattr(travel.requests, "get", lambda *a, **k: R())
+    m, src, warn = travel.travel_matrix([(42.0, -71.0), (42.1, -71.1)], "foot")
+    assert src == "estimate" and warn

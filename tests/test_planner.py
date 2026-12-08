@@ -157,3 +157,62 @@ def test_twelve_stops_with_breaks_runs_fast():
 
 def test_fmt():
     assert fmt(9 * H + 5) == "09:05"
+
+
+# ---- independent reference (does not use planner.evaluate_order)
+def reference_finish(stops, breaks, travel, ds, de, perm):
+    """Re-simulate an order from scratch with a differently written loop. Returns finish or None."""
+    t, here, n = ds, 0, len(stops)
+    for kind, i in perm:
+        if kind == "break":
+            b = breaks[i]
+            t = max(t, b.earliest) + b.duration
+            if t > b.latest_end:
+                return None
+        else:
+            s = stops[i]
+            t += travel[here][i + 1]
+            here = i + 1
+            if s.reservation is not None:
+                if t > s.reservation or s.reservation < s.opens:
+                    return None
+                t = s.reservation
+            t = max(t, s.opens) + s.visit
+            if t > s.closes:
+                return None
+    t += travel[here][n + 1]
+    return t if t <= de else None
+
+
+def test_independent_reference_with_asymmetric_travel():
+    rng = random.Random(42)
+    hits = 0
+    for _ in range(120):
+        n, nb = rng.randint(1, 6), rng.randint(0, 2)
+        stops = []
+        for i in range(n):
+            o = rng.randint(8, 14) * H
+            v = rng.choice([0, 15, 45, 90])
+            stops.append(Stop(f"S{i}", o, o + rng.randint(2, 8) * H, v, rng.choice([None, None, o + 15])))
+        breaks = [Break(f"B{j}", 11 * H, 15 * H + 60 * j, 30) for j in range(nb)]
+        travel = [[0 if a == b else rng.randint(1, 60) for b in range(n + 2)] for a in range(n + 2)]  # asymmetric
+        ds, de = 8 * H, 21 * H
+        items = [("stop", i) for i in range(n)] + [("break", j) for j in range(nb)]
+        fins = [f for p in itertools.permutations(items) if (f := reference_finish(stops, breaks, travel, ds, de, list(p))) is not None]
+        got = solve(stops, breaks, travel, ds, de, diagnose=False)
+        if fins:
+            assert got.feasible and got.finish == min(fins)
+            hits += 1
+        else:
+            assert not got.feasible
+    assert hits > 20
+
+
+def test_conflicting_reservations_infeasible():
+    stops = [Stop("A", 9 * H, 20 * H, 120, 12 * H), Stop("B", 9 * H, 20 * H, 120, 13 * H)]
+    assert not solve(stops, [], flat(2, 10), 9 * H, 20 * H, diagnose=False).feasible
+
+
+def test_same_start_end_and_zero_visit():
+    p = solve([Stop("A", 0, 24 * H, 0)], [], flat(1, 10), 9 * H, 12 * H)
+    assert p.feasible and p.finish == 9 * H + 20
